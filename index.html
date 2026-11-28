@@ -1841,24 +1841,61 @@ document.addEventListener('keyup', (e) => keysDown.delete(e.key.toLowerCase()));
 /* ---------------------------- 启动 ---------------------------- */
 let started = false;
 
+function webglSupported() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(window.WebGLRenderingContext && (c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl')));
+  } catch (e) { return false; }
+}
+
+function startFail(msg) {
+  started = false;
+  const screen = $('start-screen');
+  if (screen) {
+    screen.style.opacity = 1;
+    screen.style.display = 'flex';
+  }
+  let box = $('start-error');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'start-error';
+    box.style.cssText = 'margin-top:20px;max-width:560px;padding:0 24px;text-align:center;color:#ff9b9b;font-size:15px;line-height:1.8;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;';
+    (screen || document.body).appendChild(box);
+  }
+  box.innerHTML = msg;
+}
+
 function start() {
   if (started) return;
-  if (!window.THREE) { showToast('Three.js 没加载成功，检查网络后刷新'); return; }
+  if (!window.THREE) { startFail('Three.js 没有加载成功：网络被拦或缓存损坏，按 Ctrl+F5 强刷一次。'); return; }
+  if (!webglSupported()) {
+    startFail('这台电脑的浏览器没有启用 WebGL，3D 圣诞树渲染不出来。<br>处理：浏览器设置里打开「使用图形加速 / 硬件加速」，重启浏览器；或换最新版 Chrome / Edge。');
+    return;
+  }
   started = true;
 
+  try {
+    initAudio();
+    initThree();
+    magic.init();
+    videoEl = $('input_video');
+    setupUI();
+    animate();
+  } catch (e) {
+    console.error('[start]', e);
+    startFail('初始化失败：' + ((e && e.message) ? e.message : e) + '<br>按 F12 看 Console 里的详细报错。');
+    return;
+  }
+
   const screen = $('start-screen');
-  screen.style.opacity = 0;
-  setTimeout(() => screen.remove(), 1000);
+  if (screen) {
+    screen.style.opacity = 0;
+    setTimeout(() => { if (screen.parentNode) screen.remove(); }, 1000);
+  }
 
   $('main-title').style.opacity = 1;
   $('input_video').classList.remove('hidden-cam');
 
-  initAudio();
-  initThree();
-  magic.init();
-  videoEl = $('input_video');
-  setupUI();
-  animate();
   startHandTracking();
 }
 
