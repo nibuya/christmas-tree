@@ -2123,6 +2123,7 @@ function setupUI() {
     const set = pickRandom(DEFAULT_PHOTOS, DEFAULT_SET_SIZE);
     const results = new Array(set.length).fill(null);
     let committed = false;
+    let handReadySent = false;
     let lastCount = 0;
     let commitTimer = null;
 
@@ -2145,10 +2146,13 @@ function setupUI() {
       if (!committed) {
         committed = true;
         updatePhotos();
-        // 第一批照片到位后再去下载 8MB 手势模型，免得同源连接被模型占满、照片只到几张
-        window.dispatchEvent(new Event('default-photos-ready'));
       } else {
         refreshWall();
+      }
+      // 等照片攒到 20 张（或整批跑完）再放行 8MB 手势模型，免得同源连接被模型占满、照片只到几张
+      if (!handReadySent && (arr.length >= 20 || arr.length === set.length)) {
+        handReadySent = true;
+        window.dispatchEvent(new Event('default-photos-ready'));
       }
     };
 
@@ -2385,7 +2389,7 @@ function start() {
   let handStarted = false;
   const beginHand = () => { if (handStarted) return; handStarted = true; startHandTracking(); };
   window.addEventListener('default-photos-ready', beginHand, { once: true });
-  setTimeout(beginHand, 6000);
+  setTimeout(beginHand, 12000);
 }
 
 $('btn-start').addEventListener('click', start);
