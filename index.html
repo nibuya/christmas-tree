@@ -867,6 +867,41 @@ function circlePhotoTexture(img) {
   return new THREE.CanvasTexture(cvs);
 }
 
+const MAX_TREE_PHOTOS = 16;   // 树上最多挂 16 张，避免太挤；照片墙仍显示全部
+
+function makeTreePhotoMesh(img) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(6, 6),
+    new THREE.MeshBasicMaterial({ map: circlePhotoTexture(img), side: THREE.DoubleSide, transparent: true })
+  );
+  const y = Math.random() * (state.treeHeight * 0.8);
+  const r = (1 - y / state.treeHeight) * (state.treeHeight * 0.4) + 2;
+  const a = Math.random() * Math.PI * 2;
+  const origin = new THREE.Vector3(Math.cos(a) * r, y - 10, Math.sin(a) * r);
+  const explodePos = origin.clone().normalize().multiplyScalar(40 + Math.random() * 30);
+  explodePos.y += 20;
+  mesh.position.copy(origin);
+  mesh.userData = { origin, explodePos, src: img.src };
+  treeGroup.add(mesh);
+  photoMeshes.push(mesh);
+  return mesh;
+}
+
+// 渐进补图时只“补挂”不重挂：到一张挂一张，直到补满 16 张
+function syncTreePhotos() {
+  if (!state.photos.length) return;
+  const mounted = new Set(photoMeshes.map((m) => m.userData && m.userData.src));
+  const pool = state.photos.filter((p) => !mounted.has(p.src));
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+  }
+  while (photoMeshes.length < MAX_TREE_PHOTOS && pool.length) makeTreePhotoMesh(pool.pop());
+}
+
+// 调试用：查看树上实际挂了几张（自检/排查截图时用）
+window.__treePhotoCount = () => photoMeshes.length;
+
 function updatePhotos() {
   photoMeshes.forEach((m) => { treeGroup.remove(m); m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); });
   photoMeshes = [];
@@ -875,27 +910,7 @@ function updatePhotos() {
   state.primaryPhoto = state.photos[0];
   applyPhotoColorsToParticles(state.primaryPhoto);
 
-  // 树上只挂 16 张，避免太挤；照片墙仍显示全部
-  const MAX_TREE_PHOTOS = 16;
-  const TREE_PHOTOS = state.photos.length > MAX_TREE_PHOTOS
-    ? state.photos.slice().sort(() => Math.random() - 0.5).slice(0, MAX_TREE_PHOTOS)
-    : state.photos.concat(state.photos.slice(0, Math.ceil(state.photos.length / 2)));
-  TREE_PHOTOS.forEach((img) => {
-    const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(6, 6),
-      new THREE.MeshBasicMaterial({ map: circlePhotoTexture(img), side: THREE.DoubleSide, transparent: true })
-    );
-    const y = Math.random() * (state.treeHeight * 0.8);
-    const r = (1 - y / state.treeHeight) * (state.treeHeight * 0.4) + 2;
-    const a = Math.random() * Math.PI * 2;
-    const origin = new THREE.Vector3(Math.cos(a) * r, y - 10, Math.sin(a) * r);
-    const explodePos = origin.clone().normalize().multiplyScalar(40 + Math.random() * 30);
-    explodePos.y += 20;
-    mesh.position.copy(origin);
-    mesh.userData = { origin, explodePos };
-    treeGroup.add(mesh);
-    photoMeshes.push(mesh);
-  });
+  syncTreePhotos();
 
   showToast('已挂载 ' + photoMeshes.length + ' 张照片，粒子已着色');
   photoWallBuilt = false;
@@ -2244,6 +2259,7 @@ function setupUI() {
         updatePhotos();
       } else {
         refreshWall();
+        syncTreePhotos();   // 后续补到的照片继续往树上挂，直到 16 张
       }
       // 等照片攒到 20 张（或整批跑完）再放行 8MB 手势模型，免得同源连接被模型占满、照片只到几张
       if (!handReadySent && (arr.length >= 20 || arr.length === set.length)) {
@@ -2260,7 +2276,7 @@ function setupUI() {
       commitTimer = setTimeout(commit, delay);
     };
 
-    // 单张最多等 8 秒，卡住的那张不拖累整体
+    // 单张最多等 15 秒（并发被限到 6，排队的那几张也有机会跑完）
     const loadOne = (i, bust) => new Promise((resolve) => {
       const img = new Image();
       let done = false;
@@ -2282,19 +2298,30 @@ function setupUI() {
       img.onload = () => fin(true);
       img.onerror = () => fin(false);
       img.src = set[i] + (bust ? ('?r=' + Date.now()) : '');
-      setTimeout(() => fin(false), 8000);
+      setTimeout(() => fin(false), 15000);
     });
+
+    // 同时最多 6 个请求（浏览器对同一域名本来也只有 6 条连接）：
+    // 以前 30 张一起发，排在队尾的直接被 8 秒超时判死，最后只剩十来张
+    const CONCURRENCY = 6;
+    const loadWithLimit = async (indices, bust) => {
+      const queue = indices.slice();
+      const workers = Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+        while (queue.length) await loadOne(queue.shift(), bust);
+      });
+      await Promise.all(workers);
+    };
 
     // 1.2 秒先落第一批，树不至于空太久
     scheduleCommit(1200);
 
     (async () => {
-      await Promise.all(set.map((_, i) => loadOne(i, false)));
+      await loadWithLimit(set.map((_, i) => i), false);
       commit();
-      // 第一轮没拿到的，换个查询参数再补一次，补齐后照片墙自动刷新
+      // 第一轮没拿到的，换个查询参数再顺次补一次，补齐后照片墙自动刷新
       const miss = set.map((_, i) => i).filter((i) => !results[i]);
       if (miss.length) {
-        await Promise.all(miss.map((i) => loadOne(i, true)));
+        await loadWithLimit(miss, true);
         commit();
       }
     })();
