@@ -1128,6 +1128,7 @@ async function startHandTracking() {
     showToast('摄像头未开启（' + nm + '）：允许权限后刷新即可，键盘模式也能玩');
   }
   // 2) 手势模型：优先同源离线包，失败再走 CDN
+  showToast('正在加载手势模型（首次约 18MB，请稍候）', 60000);
   const SOURCES = [
     { root: './mediapipe', model: './mediapipe/gesture_recognizer.task' },
     { root: 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14',
