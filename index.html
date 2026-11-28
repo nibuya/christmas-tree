@@ -979,17 +979,13 @@ function deactivatePhotoWall() {
 }
 
 /* ---------------------------- 拍立得 ---------------------------- */
-function showPhoto3D(img) {
-  if (state.photoActive || !img) return;
-  state.photoActive = true;
-  const popup = $('photo-popup');
-  const pimg = $('photo-popup-img');
-  popup.classList.remove('show');
-  pimg.src = img.src;
-  // 单张显示时，把这张照片对应的“想做的事”放进独立标注框（不压在图片上）
+// 每次展示自增：过期回调一律作废，避免出现“新文案配旧图/空图”
+let photoReqToken = 0;
+let photoWaitTimer = null;
+
+function fillPhotoCaption(meta) {
   const cap = $('photo-popup-caption');
-  const meta = img.dataset || {};
-  if (meta.caption) {
+  if (meta && meta.caption) {
     $('photo-popup-text').textContent = meta.caption;
     $('photo-popup-cat').textContent = meta.cat || '想做的事';
     $('photo-popup-num').textContent = meta.no ? ('No.' + meta.no) : '';
@@ -997,22 +993,65 @@ function showPhoto3D(img) {
   } else {
     cap.classList.remove('show');
   }
-  // 没缓冲过的图先等它解码，避免弹出一块空白
-  const reveal = () => { if (state.photoActive) popup.classList.add('show'); };
-  if (img.complete && img.naturalWidth) reveal();
-  else { pimg.onload = reveal; setTimeout(reveal, 600); }
+}
+
+function showPhoto3D(img, tries) {
+  if (state.photoActive || !img || !img.src) return;
+  tries = tries || 0;
+  const popup = $('photo-popup');
+  const pimg = $('photo-popup-img');
+  state.photoActive = true;
+  const token = ++photoReqToken;
+  clearTimeout(photoWaitTimer);
+
+  // 先收起弹窗、文案立刻更新，但图片要等新图解码完成才换上：
+  // 这样即使网络慢或图片失败，也不会显示“上一张照片 + 这一张的文案”
+  popup.classList.remove('show');
+  fillPhotoCaption(img.dataset || {});
+
+  const done = () => {
+    if (token !== photoReqToken || !state.photoActive) return;
+    clearTimeout(photoWaitTimer);
+    pimg.src = img.src;                 // 已解码进缓存，切换是瞬时的
+    requestAnimationFrame(() => {
+      if (token === photoReqToken && state.photoActive) popup.classList.add('show');
+    });
+  };
+
+  const fail = () => {
+    if (token !== photoReqToken) return;
+    clearTimeout(photoWaitTimer);
+    state.photoActive = false;
+    popup.classList.remove('show');
+    // 这张没取到就换一张，宁可换图也不展示错配内容
+    if (tries < 3) setTimeout(() => { if (!state.photoActive) showRandomPhoto(tries + 1); }, 100);
+    else showToast('照片没加载出来，再按 K 换一张');
+  };
+
+  if (img.complete) {
+    if (img.naturalWidth) done(); else fail();
+  } else {
+    img.addEventListener('load', done, { once: true });
+    img.addEventListener('error', fail, { once: true });
+    // 慢网兜底：3 秒还没解码出来就换一张，别让人对着空白等
+    photoWaitTimer = setTimeout(() => {
+      if (token === photoReqToken && state.photoActive) fail();
+    }, 3000);
+  }
   state.flashDecay = 1.5;
 }
 
 // 单张展示：默认模式从 100 张里任意取一张；导入照片后只取导入的
-function showRandomPhoto() {
+function showRandomPhoto(tries) {
   const pick = window.__pickPhoto;
   const img = pick ? pick() : (state.photos.length ? state.photos[Math.floor(Math.random() * state.photos.length)] : null);
-  if (img) showPhoto3D(img);
+  if (img) showPhoto3D(img, tries || 0);
 }
 function hidePhoto3D() {
   if (!state.photoActive) return;
   state.photoActive = false;
+  photoReqToken++;                      // 让还在等待的图片回调作废
+  clearTimeout(photoWaitTimer);
   $('photo-popup').classList.remove('show');
 }
 
@@ -2042,6 +2081,24 @@ function setupUI() {
     return state.photos[Math.floor(Math.random() * state.photos.length)];
   };
 
+  // 空闲时把还没取过的照片逐张预热进缓存：之后按 K 基本秒开，不用等网络
+  let prefetching = false;
+  function prefetchRemainingPhotos() {
+    if (prefetching || state.photosImported || !DEFAULT_PHOTOS.length) return;
+    prefetching = true;
+    const queue = DEFAULT_PHOTOS.filter((s) => !defaultPhotoCache.has(s));
+    const next = () => {
+      if (state.photosImported) return;
+      const src = queue.shift();
+      if (!src) return;
+      const im = defaultPhotoAt(src);
+      const go = () => setTimeout(next, 120);
+      if (im.complete) go();
+      else { im.addEventListener('load', go, { once: true }); im.addEventListener('error', go, { once: true }); }
+    };
+    setTimeout(next, 400);
+  }
+
   const DEFAULT_PHOTOS = [
   "./photos/p001.jpg",
   "./photos/p002.jpg",
@@ -2192,6 +2249,8 @@ function setupUI() {
       if (!handReadySent && (arr.length >= 20 || arr.length === set.length)) {
         handReadySent = true;
         window.dispatchEvent(new Event('default-photos-ready'));
+        // 手势模型先跑一阵，再把剩下 70 张在后台逐张预热，避免和首屏抢连接
+        setTimeout(prefetchRemainingPhotos, 12000);
       }
     };
 
