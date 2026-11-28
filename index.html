@@ -1116,7 +1116,7 @@ async function startHandTracking() {
     showToast('这个浏览器不支持摄像头，键盘模式也能玩');
     return;
   }
-  // 1) 先要摄像头：预览立即可用，不再被模型 CDN 卡住
+  // 1) 先要摄像头：预览立即可用
   let camOk = false;
   try {
     await restartCamera(CFG.normalCam.width, CFG.normalCam.height);
@@ -1127,25 +1127,24 @@ async function startHandTracking() {
     const nm = (camErr && camErr.name) ? camErr.name : '未知错误';
     showToast('摄像头未开启（' + nm + '）：允许权限后刷新即可，键盘模式也能玩');
   }
-  // 2) 再加载手势模型，多个 CDN 依次回退
-  const bases = [
-    'https://unpkg.com/@mediapipe/tasks-vision@0.10.14',
-    'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files',
-    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14'
+  // 2) 手势模型：优先同源离线包，失败再走 CDN
+  const SOURCES = [
+    { root: './mediapipe', model: './mediapipe/gesture_recognizer.task' },
+    { root: 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14',
+      model: 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task' },
+    { root: 'https://registry.npmmirror.com/@mediapipe/tasks-vision/0.10.14/files',
+      model: 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task' }
   ];
   try {
-    let vision = null, base = bases[0];
-    for (let i = 0; i < bases.length; i++) {
-      try { vision = await import(bases[i] + '/vision_bundle.mjs'); base = bases[i]; break; }
-      catch (err) { console.warn('[vision] 源不可用: ' + bases[i], err); }
+    let vision = null, src = SOURCES[0];
+    for (let i = 0; i < SOURCES.length; i++) {
+      try { vision = await import(SOURCES[i].root + '/vision_bundle.mjs'); src = SOURCES[i]; break; }
+      catch (err) { console.warn('[vision] 源不可用: ' + SOURCES[i].root, err); }
     }
     if (!vision) throw new Error('手势模型脚本加载失败');
-    const fileset = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
+    const fileset = await vision.FilesetResolver.forVisionTasks(src.root + '/wasm');
     const opts = {
-      baseOptions: {
-        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task',
-        delegate: 'GPU',
-      },
+      baseOptions: { modelAssetPath: src.model, delegate: 'GPU' },
       runningMode: 'VIDEO', numHands: 2,
       minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5,
     };
