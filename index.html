@@ -452,6 +452,7 @@ const state = {
   bothOpenMiss: 0,
   leftEnterStart: 0,
   photos: [],
+  photosImported: false,
   primaryPhoto: null,
   handOk: false,
   beat: 0,
@@ -981,7 +982,10 @@ function deactivatePhotoWall() {
 function showPhoto3D(img) {
   if (state.photoActive || !img) return;
   state.photoActive = true;
-  $('photo-popup-img').src = img.src;
+  const popup = $('photo-popup');
+  const pimg = $('photo-popup-img');
+  popup.classList.remove('show');
+  pimg.src = img.src;
   // 单张显示时，把这张照片对应的“想做的事”放进独立标注框（不压在图片上）
   const cap = $('photo-popup-caption');
   const meta = img.dataset || {};
@@ -993,8 +997,18 @@ function showPhoto3D(img) {
   } else {
     cap.classList.remove('show');
   }
-  $('photo-popup').classList.add('show');
+  // 没缓冲过的图先等它解码，避免弹出一块空白
+  const reveal = () => { if (state.photoActive) popup.classList.add('show'); };
+  if (img.complete && img.naturalWidth) reveal();
+  else { pimg.onload = reveal; setTimeout(reveal, 600); }
   state.flashDecay = 1.5;
+}
+
+// 单张展示：默认模式从 100 张里任意取一张；导入照片后只取导入的
+function showRandomPhoto() {
+  const pick = window.__pickPhoto;
+  const img = pick ? pick() : (state.photos.length ? state.photos[Math.floor(Math.random() * state.photos.length)] : null);
+  if (img) showPhoto3D(img);
 }
 function hidePhoto3D() {
   if (!state.photoActive) return;
@@ -1394,7 +1408,7 @@ function handlePhotoPinch(lm) {
   if (state.photoWallActive) return;
   const d = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y);
   if (d < CFG.pinchOn) {
-    if (!state.photoActive && state.photos.length) showPhoto3D(state.photos[Math.floor(Math.random() * state.photos.length)]);
+    if (!state.photoActive) showRandomPhoto();
   } else if (d > CFG.pinchOff) {
     if (state.photoActive) hidePhoto3D();
   }
@@ -1866,6 +1880,7 @@ function setupUI() {
 
   $('folder-input').addEventListener('change', (e) => {
     const files = Array.from(e.target.files);
+    state.photosImported = true;
     state.photos = [];
     let done = 0;
     files.forEach((f) => {
@@ -2004,6 +2019,29 @@ function setupUI() {
     return it ? { cat: it[0], caption: it[1], no: m[1] } : null;
   }
 
+  // 单张展示用的照片池：100 张按需取，取过的留在缓存里，标注文案跟着图走
+  const defaultPhotoCache = new Map();
+  function defaultPhotoAt(src) {
+    if (defaultPhotoCache.has(src)) return defaultPhotoCache.get(src);
+    const img = new Image();
+    const meta = photoItemFor(src);
+    if (meta) {
+      img.dataset.caption = meta.caption;
+      img.dataset.cat = meta.cat;
+      img.dataset.no = meta.no;
+    }
+    img.src = src;
+    defaultPhotoCache.set(src, img);
+    return img;
+  }
+  window.__pickPhoto = () => {
+    if (!state.photosImported && DEFAULT_PHOTOS.length) {
+      return defaultPhotoAt(DEFAULT_PHOTOS[Math.floor(Math.random() * DEFAULT_PHOTOS.length)]);
+    }
+    if (!state.photos.length) return null;
+    return state.photos[Math.floor(Math.random() * state.photos.length)];
+  };
+
   const DEFAULT_PHOTOS = [
   "./photos/p001.jpg",
   "./photos/p002.jpg",
@@ -2120,6 +2158,7 @@ function setupUI() {
 
   function loadDefaultPhotos() {
     if (!DEFAULT_PHOTOS.length) return;
+    state.photosImported = false;
     const set = pickRandom(DEFAULT_PHOTOS, DEFAULT_SET_SIZE);
     const results = new Array(set.length).fill(null);
     let committed = false;
@@ -2267,7 +2306,7 @@ document.addEventListener('keydown', (e) => {
     else document.exitFullscreen();
   }
   else if (k === 'g') $('ui-panel').classList.toggle('hidden');
-  else if (k === 'k') { state.photoActive ? hidePhoto3D() : showPhoto3D(state.photos[Math.floor(Math.random() * Math.max(1, state.photos.length))]); }
+  else if (k === 'k') { state.photoActive ? hidePhoto3D() : showRandomPhoto(); }
   else if (k === 't') applyTheme(state.style === 'xmas' ? 'cny' : 'xmas');
   else if (k === 'b') $('bg-select').selectedIndex = ($('bg-select').selectedIndex + 1) % $('bg-select').options.length, $('bg-select').dispatchEvent(new Event('change'));
   else if (k === 'v') $('input_video').classList.toggle('hidden-cam');
