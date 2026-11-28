@@ -124,9 +124,12 @@
             transform: rotate(-1.8deg) scale(1);
         }
         #photo-popup-img {
-            width: 100%; display: block;
+            display: block; margin: 0 auto;
+            width: auto; height: auto;
+            max-width: 100%;
+            max-height: min(54vh, 400px);
             object-fit: cover;
-            aspect-ratio: 1 / 1;
+            border-radius: 2px;
         }
         #photo-popup-footer { display: none; }
         .popup-dot { display: none; }
@@ -134,6 +137,34 @@
         #photo-popup-inner::after {
             content: ''; position: absolute; inset: 0; pointer-events: none;
             background: linear-gradient(135deg, rgba(255,255,255,0.25) 0%, rgba(220,200,170,0.1) 100%);
+        }
+
+        /* ── 单张照片下方的事情标注框（独立于图片，不压在图上）── */
+        #photo-popup-caption {
+            display: none;
+            margin: 14px 2px 0;
+            padding: 10px 13px 12px;
+            background: #fff8ec;
+            border: 1px solid rgba(178,138,92,0.45);
+            box-shadow: 0 1px 0 rgba(255,255,255,0.7) inset;
+            border-radius: 10px;
+            text-align: left;
+            font-family: 'Noto Sans SC','Microsoft YaHei',sans-serif;
+        }
+        #photo-popup-caption.show { display: block; }
+        #photo-popup-cat {
+            display: inline-block;
+            font-size: 11px; line-height: 1; padding: 4px 8px 5px;
+            border-radius: 999px; background: rgba(199,90,90,0.10);
+            color: #b5563f; letter-spacing: .5px; vertical-align: middle;
+        }
+        #photo-popup-num {
+            float: right; font-size: 11px; line-height: 1.6;
+            color: #b9a894; letter-spacing: .5px;
+        }
+        #photo-popup-text {
+            display: block; margin-top: 8px;
+            font-size: 17px; line-height: 1.45; font-weight: 600; color: #3a2f26;
         }
 
         /* ── Photo wall HTML overlay ── */
@@ -238,6 +269,10 @@ body.demo-mode #ver-badge{display:none}
     <div id="photo-popup">
         <div id="photo-popup-inner">
             <img id="photo-popup-img" src="" alt="photo">
+            <div id="photo-popup-caption">
+                <span id="photo-popup-cat"></span><span id="photo-popup-num"></span>
+                <span id="photo-popup-text"></span>
+            </div>
             <div id="photo-popup-footer">
                 <div class="popup-dot"></div>
                 <div class="popup-dot"></div>
@@ -321,6 +356,7 @@ body.demo-mode #ver-badge{display:none}
             <div class="control-group">
                 <label>照片管理</label>
                 <button class="btn" style="background:linear-gradient(90deg, #00b894, #00cec9); color:black;" onclick="document.getElementById('folder-input').click()">📷 导入照片 (多选)</button>
+    <button class="btn" id="btn-restore-photos" style="background:rgba(255,255,255,0.15); margin-top:8px;">🔀 换一批照片（随机30张）</button>
                 <input type="file" id="folder-input" multiple accept="image/*" style="display:none;">
             </div>
             <div class="control-group">
@@ -838,7 +874,11 @@ function updatePhotos() {
   state.primaryPhoto = state.photos[0];
   applyPhotoColorsToParticles(state.primaryPhoto);
 
-  const TREE_PHOTOS = state.photos.concat(state.photos.slice(0, Math.ceil(state.photos.length / 2)));
+  // 树上只挂 16 张，避免太挤；照片墙仍显示全部
+  const MAX_TREE_PHOTOS = 16;
+  const TREE_PHOTOS = state.photos.length > MAX_TREE_PHOTOS
+    ? state.photos.slice().sort(() => Math.random() - 0.5).slice(0, MAX_TREE_PHOTOS)
+    : state.photos.concat(state.photos.slice(0, Math.ceil(state.photos.length / 2)));
   TREE_PHOTOS.forEach((img) => {
     const mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(6, 6),
@@ -859,6 +899,12 @@ function updatePhotos() {
   showToast('已挂载 ' + photoMeshes.length + ' 张照片，粒子已着色');
   photoWallBuilt = false;
   buildPhotoWallDOM();
+  if (state.photoWallActive) {
+    requestAnimationFrame(() => {
+      const ov = $('photo-wall-overlay');
+      if (ov) ov.querySelectorAll('.pw-photo').forEach((el) => el.classList.add('flown'));
+    });
+  }
 }
 
 /* ---------------------------- 照片墙 ---------------------------- */
@@ -936,6 +982,17 @@ function showPhoto3D(img) {
   if (state.photoActive || !img) return;
   state.photoActive = true;
   $('photo-popup-img').src = img.src;
+  // 单张显示时，把这张照片对应的“想做的事”放进独立标注框（不压在图片上）
+  const cap = $('photo-popup-caption');
+  const meta = img.dataset || {};
+  if (meta.caption) {
+    $('photo-popup-text').textContent = meta.caption;
+    $('photo-popup-cat').textContent = meta.cat || '想做的事';
+    $('photo-popup-num').textContent = meta.no ? ('No.' + meta.no) : '';
+    cap.classList.add('show');
+  } else {
+    cap.classList.remove('show');
+  }
   $('photo-popup').classList.add('show');
   state.flashDecay = 1.5;
 }
@@ -1825,22 +1882,320 @@ function setupUI() {
     });
   });
 
+  $('btn-restore-photos').addEventListener('click', () => {
+    if (!DEFAULT_PHOTOS.length) return;
+    if (state.photoWallActive) deactivatePhotoWall();
+    if (state.photoActive) hidePhoto3D();
+    showToast('已换一批照片');
+    loadDefaultPhotos();
+  });
 
-  // ── 内置圣诞素材（打开即自动挂载，仍可用「导入照片」替换）──
-  const DEFAULT_PHOTOS = [];
+
+  // ── 默认照片（从 100 张里随机抽的 30 张，打开即挂载；点「导入照片」后以导入的为准）──
+  // 照片编号 ↔ 清单里的事情（顺序与 pNNN.jpg 一致，来自「情侣的100件事清单.xlsx」）
+  const PHOTO_ITEMS = [
+    ['日常陪伴', '一起看日出'],
+    ['日常陪伴', '一起逛夜市'],
+    ['日常陪伴', '一起做饭'],
+    ['日常陪伴', '海边散步'],
+    ['日常陪伴', '雨天共撑一把伞'],
+    ['日常陪伴', '一起吃早餐'],
+    ['日常陪伴', '窝沙发看电影'],
+    ['日常陪伴', '一起逛超市'],
+    ['日常陪伴', '一起晨跑'],
+    ['日常陪伴', '喂流浪猫'],
+    ['日常陪伴', '一起喝咖啡'],
+    ['日常陪伴', '整理房间'],
+    ['日常陪伴', '一起打游戏'],
+    ['日常陪伴', '骑单车兜风'],
+    ['日常陪伴', '一起逛书店'],
+    ['日常陪伴', '午睡依偎'],
+    ['日常陪伴', '深夜聊天'],
+    ['日常陪伴', '一起养绿植'],
+    ['日常陪伴', '庆祝纪念日'],
+    ['日常陪伴', '牵手过马路'],
+    ['旅行冒险', '看星空露营'],
+    ['旅行冒险', '登山看云海'],
+    ['旅行冒险', '火车靠窗旅行'],
+    ['旅行冒险', '逛古镇'],
+    ['旅行冒险', '海边度假'],
+    ['旅行冒险', '自驾公路旅行'],
+    ['旅行冒险', '看极光'],
+    ['旅行冒险', '逛动物园'],
+    ['旅行冒险', '游乐园约会'],
+    ['旅行冒险', '泡温泉'],
+    ['旅行冒险', '坐摩天轮'],
+    ['旅行冒险', '看樱花'],
+    ['旅行冒险', '赏红叶'],
+    ['旅行冒险', '雪天堆雪人'],
+    ['旅行冒险', '逛博物馆'],
+    ['旅行冒险', '看演唱会'],
+    ['旅行冒险', '周末野餐'],
+    ['旅行冒险', '划小船'],
+    ['旅行冒险', '沙漠看日落'],
+    ['旅行冒险', '异地奔现'],
+    ['节日纪念', '过情人节'],
+    ['节日纪念', '互写情书'],
+    ['节日纪念', '交换礼物'],
+    ['节日纪念', '一起跨年'],
+    ['节日纪念', '生日蛋糕'],
+    ['节日纪念', '圣诞布置'],
+    ['节日纪念', '元宵节猜灯谜'],
+    ['节日纪念', '中秋赏月'],
+    ['节日纪念', '七夕许愿'],
+    ['节日纪念', '拍情侣写真'],
+    ['节日纪念', '交换戒指'],
+    ['节日纪念', '见家长'],
+    ['节日纪念', '宠物满月'],
+    ['节日纪念', '毕业纪念'],
+    ['节日纪念', '百天/周年庆祝'],
+    ['居家温馨', '一起拼乐高'],
+    ['居家温馨', '一起画画'],
+    ['居家温馨', '做手工礼物'],
+    ['居家温馨', '烘焙甜点'],
+    ['居家温馨', '泡茶追剧'],
+    ['居家温馨', '互相吹头发'],
+    ['居家温馨', '深夜点外卖'],
+    ['居家温馨', '拼拼图'],
+    ['居家温馨', '一起做运动'],
+    ['居家温馨', '记录手账'],
+    ['居家温馨', '布置小窝'],
+    ['居家温馨', '互换穿搭'],
+    ['居家温馨', '一起看书'],
+    ['居家温馨', '睡前拥抱'],
+    ['居家温馨', '早安吻'],
+    ['成长与承诺', '互相鼓励打气'],
+    ['成长与承诺', '一起克服困难'],
+    ['成长与承诺', '坦诚沟通误会'],
+    ['成长与承诺', '分享梦想'],
+    ['成长与承诺', '互相介绍朋友'],
+    ['成长与承诺', '一起存钱'],
+    ['成长与承诺', '规划未来小家'],
+    ['成长与承诺', '准备惊喜'],
+    ['成长与承诺', '照顾生病对方'],
+    ['成长与承诺', '一起考证学习'],
+    ['成长与承诺', '陪对方赴约'],
+    ['成长与承诺', '记住彼此喜好'],
+    ['成长与承诺', '吵架后和好'],
+    ['成长与承诺', '写愿望清单'],
+    ['成长与承诺', '一起变老的约定'],
+    ['特别体验', '勇气之旅（跳伞）'],
+    ['特别体验', '看一场烟花'],
+    ['特别体验', '热气球升空'],
+    ['特别体验', '潜水看鱼群'],
+    ['特别体验', '骑摩托兜风'],
+    ['特别体验', '看复古电影'],
+    ['特别体验', '坐双层巴士'],
+    ['特别体验', '逛宜家布置家'],
+    ['特别体验', '情侣手链'],
+    ['特别体验', '看话剧'],
+    ['特别体验', '夜间骑行'],
+    ['特别体验', '采摘水果'],
+    ['特别体验', '放孔明灯'],
+    ['特别体验', '看纪录片'],
+    ['特别体验', '拍一支 vlog'],
+  ];
+
+  function photoItemFor(src) {
+    const m = /\/p(\d{3})\.(?:jpe?g|png)/i.exec(src || '');
+    if (!m) return null;
+    const n = parseInt(m[1], 10);
+    const it = PHOTO_ITEMS[n - 1];
+    return it ? { cat: it[0], caption: it[1], no: m[1] } : null;
+  }
+
+  const DEFAULT_PHOTOS = [
+  "./photos/p001.jpg",
+  "./photos/p002.jpg",
+  "./photos/p003.jpg",
+  "./photos/p004.jpg",
+  "./photos/p005.jpg",
+  "./photos/p006.jpg",
+  "./photos/p007.jpg",
+  "./photos/p008.jpg",
+  "./photos/p009.jpg",
+  "./photos/p010.jpg",
+  "./photos/p011.jpg",
+  "./photos/p012.jpg",
+  "./photos/p013.jpg",
+  "./photos/p014.jpg",
+  "./photos/p015.jpg",
+  "./photos/p016.jpg",
+  "./photos/p017.jpg",
+  "./photos/p018.jpg",
+  "./photos/p019.jpg",
+  "./photos/p020.jpg",
+  "./photos/p021.jpg",
+  "./photos/p022.jpg",
+  "./photos/p023.jpg",
+  "./photos/p024.jpg",
+  "./photos/p025.jpg",
+  "./photos/p026.jpg",
+  "./photos/p027.jpg",
+  "./photos/p028.jpg",
+  "./photos/p029.jpg",
+  "./photos/p030.jpg",
+  "./photos/p031.jpg",
+  "./photos/p032.jpg",
+  "./photos/p033.jpg",
+  "./photos/p034.jpg",
+  "./photos/p035.jpg",
+  "./photos/p036.jpg",
+  "./photos/p037.jpg",
+  "./photos/p038.jpg",
+  "./photos/p039.jpg",
+  "./photos/p040.jpg",
+  "./photos/p041.jpg",
+  "./photos/p042.jpg",
+  "./photos/p043.jpg",
+  "./photos/p044.jpg",
+  "./photos/p045.jpg",
+  "./photos/p046.jpg",
+  "./photos/p047.jpg",
+  "./photos/p048.jpg",
+  "./photos/p049.jpg",
+  "./photos/p050.jpg",
+  "./photos/p051.jpg",
+  "./photos/p052.jpg",
+  "./photos/p053.jpg",
+  "./photos/p054.jpg",
+  "./photos/p055.jpg",
+  "./photos/p056.jpg",
+  "./photos/p057.jpg",
+  "./photos/p058.jpg",
+  "./photos/p059.jpg",
+  "./photos/p060.jpg",
+  "./photos/p061.jpg",
+  "./photos/p062.jpg",
+  "./photos/p063.jpg",
+  "./photos/p064.jpg",
+  "./photos/p065.jpg",
+  "./photos/p066.jpg",
+  "./photos/p067.jpg",
+  "./photos/p068.jpg",
+  "./photos/p069.jpg",
+  "./photos/p070.jpg",
+  "./photos/p071.jpg",
+  "./photos/p072.jpg",
+  "./photos/p073.jpg",
+  "./photos/p074.jpg",
+  "./photos/p075.jpg",
+  "./photos/p076.jpg",
+  "./photos/p077.jpg",
+  "./photos/p078.jpg",
+  "./photos/p079.jpg",
+  "./photos/p080.jpg",
+  "./photos/p081.jpg",
+  "./photos/p082.jpg",
+  "./photos/p083.jpg",
+  "./photos/p084.jpg",
+  "./photos/p085.jpg",
+  "./photos/p086.jpg",
+  "./photos/p087.jpg",
+  "./photos/p088.jpg",
+  "./photos/p089.jpg",
+  "./photos/p090.jpg",
+  "./photos/p091.jpg",
+  "./photos/p092.jpg",
+  "./photos/p093.jpg",
+  "./photos/p094.jpg",
+  "./photos/p095.jpg",
+  "./photos/p096.jpg",
+  "./photos/p097.jpg",
+  "./photos/p098.jpg",
+  "./photos/p099.jpg",
+  "./photos/p100.jpg",
+];
+
+  const DEFAULT_SET_SIZE = 30;
+
+  function pickRandom(arr, n) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a.slice(0, Math.min(n, a.length));
+  }
 
   function loadDefaultPhotos() {
     if (!DEFAULT_PHOTOS.length) return;
-    state.photos = [];
-    let done = 0;
-    DEFAULT_PHOTOS.forEach((src) => {
+    const set = pickRandom(DEFAULT_PHOTOS, DEFAULT_SET_SIZE);
+    const results = new Array(set.length).fill(null);
+    let committed = false;
+    let lastCount = 0;
+    let commitTimer = null;
+
+    const refreshWall = () => {
+      // 每来一批新照片都重建墙的 DOM，否则慢网下墙会一直停在地上那几张
+      photoWallBuilt = false;
+      buildPhotoWallDOM();
+      if (!state.photoWallActive) return;
+      requestAnimationFrame(() => {
+        const ov = $('photo-wall-overlay');
+        if (ov) ov.querySelectorAll('.pw-photo').forEach((el) => el.classList.add('flown'));
+      });
+    };
+
+    const commit = () => {
+      const arr = results.filter(Boolean);
+      if (!arr.length || arr.length === lastCount) return;
+      lastCount = arr.length;
+      state.photos = arr;
+      if (!committed) {
+        committed = true;
+        updatePhotos();
+        // 第一批照片到位后再去下载 8MB 手势模型，免得同源连接被模型占满、照片只到几张
+        window.dispatchEvent(new Event('default-photos-ready'));
+      } else {
+        refreshWall();
+      }
+    };
+
+    // 到一张算一张：不再等“整轮 30 张都结束”，慢网下也能持续往树上、墙上补
+    const scheduleCommit = (delay) => {
+      clearTimeout(commitTimer);
+      commitTimer = setTimeout(commit, delay);
+    };
+
+    // 单张最多等 8 秒，卡住的那张不拖累整体
+    const loadOne = (i, bust) => new Promise((resolve) => {
       const img = new Image();
-      img.onload = () => {
-        state.photos.push(img);
-        if (++done >= DEFAULT_PHOTOS.length) updatePhotos();
+      let done = false;
+      const fin = (ok) => {
+        if (done) return;
+        done = true;
+        if (ok) {
+          results[i] = img;
+          const meta = photoItemFor(set[i]);
+          if (meta) {
+            img.dataset.caption = meta.caption;
+            img.dataset.cat = meta.cat;
+            img.dataset.no = meta.no;
+          }
+          scheduleCommit(400);
+        }
+        resolve(ok);
       };
-      img.src = src;
+      img.onload = () => fin(true);
+      img.onerror = () => fin(false);
+      img.src = set[i] + (bust ? ('?r=' + Date.now()) : '');
+      setTimeout(() => fin(false), 8000);
     });
+
+    // 1.2 秒先落第一批，树不至于空太久
+    scheduleCommit(1200);
+
+    (async () => {
+      await Promise.all(set.map((_, i) => loadOne(i, false)));
+      commit();
+      // 第一轮没拿到的，换个查询参数再补一次，补齐后照片墙自动刷新
+      const miss = set.map((_, i) => i).filter((i) => !results[i]);
+      if (miss.length) {
+        await Promise.all(miss.map((i) => loadOne(i, true)));
+        commit();
+      }
+    })();
   }
   loadDefaultPhotos();
 
@@ -2026,7 +2381,11 @@ function start() {
   $('main-title').style.opacity = 1;
   $('input_video').classList.remove('hidden-cam');
 
-  startHandTracking();
+  // 手势模型（8MB+）等第一批照片落位后再下，最多等 6 秒
+  let handStarted = false;
+  const beginHand = () => { if (handStarted) return; handStarted = true; startHandTracking(); };
+  window.addEventListener('default-photos-ready', beginHand, { once: true });
+  setTimeout(beginHand, 6000);
 }
 
 $('btn-start').addEventListener('click', start);
