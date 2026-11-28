@@ -1579,7 +1579,7 @@ function animate() {
   photoMeshes.forEach((p) => {
     p.position.lerpVectors(p.userData.origin, p.userData.explodePos, ease);
     p.lookAt(camera.position);
-    p.rotation.z += 0.005 * (1 + state.explosion * 5);
+    p.rotation.z += 0.005 * (1 + state.explosion * 3);
   });
 
   if (state.demoMode) {
@@ -1602,7 +1602,7 @@ function animate() {
 
   const breath = 1 + Math.sin(t * 0.3) * 0.004;
   treeGroup.scale.set(breath, breath, breath);
-  treeGroup.rotation.y += state.rotationSpeed + state.explosion * 0.01;
+  treeGroup.rotation.y += state.rotationSpeed + state.explosion * 0.003;
 
   if (topDecoration) {
     if (state.style === 'xmas') topDecoration.rotation.y -= 0.02;
